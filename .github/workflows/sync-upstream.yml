@@ -1,0 +1,131 @@
+name: 同步上游更新
+
+# 自动把上游 mtvpls/MoonTVPlus 的更新合并进本仓库，
+# 合并后强制保留自己替换的站点图标，不会被上游覆盖。
+
+on:
+  schedule:
+    # 每天 UTC 18:00（北京时间 02:00）检查一次
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+    inputs:
+      auto_deploy:
+        description: '合并成功后自动触发 EdgeOne 部署'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: 拉取仓库完整历史
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: 合并上游并保留自有图标
+        id: merge
+        run: |
+          set -uo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          # 需要保护的图标文件：合并后一律还原成本仓库版本
+          ICONS="public/logo.png public/favicon.ico public/icons/icon-192x192.png public/icons/icon-256x256.png public/icons/icon-384x384.png public/icons/icon-512x512.png"
+
+          BASE=$(git rev-parse HEAD)
+
+          # 备份自有图标
+          mkdir -p /tmp/my-icons
+          for f in $ICONS; do
+            if [ -f "$f" ]; then
+              mkdir -p "/tmp/my-icons/$(dirname "$f")"
+              cp "$f" "/tmp/my-icons/$f"
+            fi
+          done
+
+          git remote add upstream https://github.com/mtvpls/MoonTVPlus.git
+          git fetch --no-tags upstream main
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "上游没有新提交，无需合并"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "开始合并上游提交："
+          git log --oneline HEAD..upstream/main | head -n 20
+
+          git merge --no-ff --no-edit upstream/main || true
+
+          # 冲突处理：图标类文件用自己的版本，其余文件一律采用上游版本
+          for f in $(git diff --name-only --diff-filter=U); do
+            case "$f" in
+              public/logo.png|public/favicon.ico|public/icons/icon-*.png)
+                git checkout --ours -- "$f" 2>/dev/null || true ;;
+              *)
+                git checkout --theirs -- "$f" 2>/dev/null || git rm -q -f -- "$f" 2>/dev/null || true ;;
+            esac
+          done
+
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git add -A
+            git commit --no-verify -m "merge: 同步上游 mtvpls/MoonTVPlus 最新代码"
+          fi
+
+          # 合并完成后强制还原自有图标
+          ICON_CHANGED=false
+          for f in $ICONS; do
+            if [ -f "/tmp/my-icons/$f" ] && ! cmp -s "/tmp/my-icons/$f" "$f"; then
+              cp "/tmp/my-icons/$f" "$f"
+              ICON_CHANGED=true
+            fi
+          done
+          if [ "$ICON_CHANGED" = "true" ]; then
+            git add -A
+            git commit --no-verify -m "chore: 保留自有站点图标（防止被上游覆盖）"
+            echo "已还原自有图标"
+          fi
+
+          if [ "$(git rev-parse HEAD)" = "$BASE" ]; then
+            echo "合并后没有内容变化"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git push origin main
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "已推送同步结果：$(git log -1 --format='%h %s')"
+
+      - name: 触发 EdgeOne 重新部署
+        if: steps.merge.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.auto_deploy)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -sS -f -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/edgeone-deploy.yml/dispatches" \
+            -d '{"ref":"main","inputs":{"project_name":"moontvplus","area":"overseas","sync_environment":"false"}}'
+          echo "已触发 EdgeOne 部署"
+
+      - name: 结果汇总
+        run: |
+          echo "### 同步结果" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.merge.outputs.changed }}" = "true" ]; then
+            echo "- 已同步上游更新并推送：$(git log -1 --format='%h %s')" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 上游无新更新，本仓库保持不变" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- 自有图标（logo.png / favicon.ico / icon-*.png）已受保护，不会被上游覆盖" >> "$GITHUB_STEP_SUMMARY"

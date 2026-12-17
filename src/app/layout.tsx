@@ -391,6 +391,8 @@ export default async function RootLayout({
     FESTIVE_EFFECT_ENABLED: process.env.FESTIVE_EFFECT_ENABLED === 'true',
     SPECIAL_SOURCE_APIS: specialSourceApis,
     RATE_BADGE_STYLE: rateBadgeStyle,
+    // 仅密码登录：开启后登录页不显示用户名字段，后端用环境变量 USERNAME 兜底
+    LOGIN_PASSWORD_ONLY: process.env.LOGIN_PASSWORD_ONLY === 'true',
   };
 
   return (

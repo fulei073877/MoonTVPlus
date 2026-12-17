@@ -101,6 +101,8 @@ function LoginPageClient() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [shouldAskUsername, setShouldAskUsername] = useState(false);
+  // 仅密码登录模式（LOGIN_PASSWORD_ONLY=true）：隐藏用户名字段
+  const [passwordOnly, setPasswordOnly] = useState(false);
   const [rememberPassword, setRememberPassword] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
@@ -129,6 +131,7 @@ function LoginPageClient() {
       const storageType = runtimeConfig?.STORAGE_TYPE;
       const shouldAsk = storageType && storageType !== 'localstorage';
       setShouldAskUsername(shouldAsk);
+      setPasswordOnly(runtimeConfig?.LOGIN_PASSWORD_ONLY === true);
 
       // 设置背景图（支持多张随机选择）
       const loginBg = runtimeConfig?.LOGIN_BACKGROUND_IMAGE;
@@ -217,7 +220,7 @@ function LoginPageClient() {
     e.preventDefault();
     setError(null);
 
-    if (!password || (shouldAskUsername && !username)) return;
+    if (!password || (!passwordOnly && shouldAskUsername && !username)) return;
 
     // 检查Turnstile验证
     if (siteConfig?.LoginRequireTurnstile && !turnstileToken) {
@@ -232,7 +235,7 @@ function LoginPageClient() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           password,
-          ...(shouldAskUsername ? { username } : {}),
+          ...(shouldAskUsername && !passwordOnly ? { username } : {}),
           ...(siteConfig?.LoginRequireTurnstile ? { turnstileToken } : {}),
         }),
       });
@@ -354,7 +357,7 @@ function LoginPageClient() {
           {siteName}
         </h1>
         <form onSubmit={handleSubmit} className='space-y-8'>
-          {shouldAskUsername && (
+          {shouldAskUsername && !passwordOnly && (
             <div>
               <label htmlFor='username' className='sr-only'>
                 用户名
@@ -437,7 +440,7 @@ function LoginPageClient() {
           <button
             type='submit'
             disabled={
-              !password || loading || (shouldAskUsername && !username) ||
+              !password || loading || (!passwordOnly && shouldAskUsername && !username) ||
               (siteConfig?.LoginRequireTurnstile && !turnstileToken)
             }
             className='inline-flex w-full justify-center rounded-lg bg-green-600 py-3 text-base font-semibold text-white shadow-lg transition-all duration-200 hover:from-green-600 hover:to-blue-600 disabled:cursor-not-allowed disabled:opacity-50'

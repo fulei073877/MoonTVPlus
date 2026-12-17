@@ -261,7 +261,17 @@ export async function POST(req: NextRequest) {
     }
 
     // 数据库 / redis 模式——校验用户名并尝试连接数据库
-    const { username, password, turnstileToken } = await req.json();
+    const {
+      username: submittedUsername,
+      password,
+      turnstileToken,
+    } = await req.json();
+    // 仅密码登录模式：前端不提交用户名时，默认使用环境变量里的站长账号
+    const username =
+      submittedUsername ||
+      (process.env.LOGIN_PASSWORD_ONLY === 'true'
+        ? process.env.USERNAME
+        : submittedUsername);
 
     if (!username || typeof username !== 'string') {
       return NextResponse.json({ error: '用户名不能为空' }, { status: 400 });

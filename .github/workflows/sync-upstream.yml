@@ -2,7 +2,7 @@ name: 同步上游更新
 
 # 自动把上游 mtvpls/MoonTVPlus 的更新合并进本仓库。
 # 合并后强制保留本仓库自己替换过的文件（站点图标、登录页改造、登录接口）。
-# 推送失败时会把 git 的原始报错写进注解和本次运行摘要（都不需要登录）。
+# 上游对 .github/workflows 的改动一律忽略：推送工作流文件需要 workflows 权限，GITHUB_TOKEN 拿不到。
 
 on:
   schedule:
@@ -111,6 +111,20 @@ jobs:
             fi
           done
 
+          # 上游对 .github/workflows 的改动一律不采纳：
+          # 推送工作流文件需要 workflows 权限，GITHUB_TOKEN 永远拿不到这种权限，
+          # 只要带上这类改动，整次 push 都会被拒（refusing to allow a GitHub App to create or update workflow）。
+          if [ -d .github/workflows ]; then
+            git checkout "$BASE" -- .github/workflows 2>/dev/null || true
+            for f in $(git ls-files .github/workflows); do
+              if ! git cat-file -e "$BASE:$f" 2>/dev/null; then
+                git rm -q -f "$f" >/dev/null 2>&1 || rm -f "$f"
+                echo "忽略上游新增的工作流：$f"
+              fi
+            done
+            git add -A .github/workflows 2>/dev/null || true
+          fi
+
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
             git add -A
             if ! git commit --no-verify -m "merge: 同步上游 mtvpls/MoonTVPlus 最新代码"; then
@@ -157,6 +171,7 @@ jobs:
           echo "已推送：$(git log -1 --format='%h %s')"
           echo "- ✅ 已同步并推送：$(git log -1 --format='%h %s')" >> "$GITHUB_STEP_SUMMARY"
           echo "- 受保护未覆盖：logo.png / favicon.ico / icon-*.png / src/app/login/page.tsx / src/app/api/login/route.ts" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 上游对 .github/workflows 的改动已忽略（保留本仓库现有工作流）" >> "$GITHUB_STEP_SUMMARY"
 
       - name: 触发 EdgeOne 重新部署
         if: steps.merge.outputs.changed == 'true' && (github.event_name == 'schedule' || github.event_name == 'push' || inputs.auto_deploy)

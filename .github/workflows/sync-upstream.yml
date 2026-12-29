@@ -8,6 +8,10 @@ on:
   schedule:
     # 每天 UTC 18:00（北京时间 02:00）检查一次
     - cron: '0 18 * * *'
+  # 本工作流文件自身被改动时，顺带跑一次，方便改完立即验证
+  push:
+    paths:
+      - '.github/workflows/sync-upstream.yml'
   workflow_dispatch:
     inputs:
       auto_deploy:
@@ -160,7 +164,7 @@ jobs:
           echo "- 受保护未覆盖：logo.png / favicon.ico / icon-*.png / src/app/login/page.tsx / src/app/api/login/route.ts" >> "$GITHUB_STEP_SUMMARY"
 
       - name: 触发 EdgeOne 重新部署
-        if: steps.merge.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.auto_deploy)
+        if: steps.merge.outputs.changed == 'true' && (github.event_name == 'schedule' || github.event_name == 'push' || inputs.auto_deploy)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

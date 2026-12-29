@@ -1,7 +1,8 @@
 name: 同步上游更新
 
-# 自动把上游 mtvpls/MoonTVPlus 的更新合并进本仓库，
-# 合并后强制保留自己替换的站点图标，不会被上游覆盖。
+# 自动把上游 mtvpls/MoonTVPlus 的更新合并进本仓库。
+# 合并后强制保留本仓库自己替换过的文件（站点图标、登录页改造、登录接口）。
+# 推送失败时会把 git 的原始报错写进本次运行摘要（不需要登录也能看）。
 
 on:
   schedule:
@@ -32,100 +33,146 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: true
 
-      - name: 合并上游并保留自有图标
+      - name: 自检 token 是否有推送权限
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          echo "### 同步上游更新" >> "$GITHUB_STEP_SUMMARY"
+          RESP=$(curl -s -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}")
+          PERM=$(printf '%s' "$RESP" | jq -r '.permissions // {} | tostring')
+          PUSHRIGHT=$(printf '%s' "$RESP" | jq -r '.permissions.push // false')
+          echo "token 仓库权限：$PERM"
+          echo "- token 仓库权限：${PERM}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PUSHRIGHT" != "true" ]; then
+            echo "- ❌ GITHUB_TOKEN 没有 push 权限，先把 Settings → Actions → General → Workflow permissions 改成 Read and write" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::GITHUB_TOKEN 没有 push 权限，无法写回 main"
+            exit 1
+          fi
+
+      - name: 合并上游并保留自有文件
         id: merge
         run: |
           set -uo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
-          # 需要保护的图标文件：合并后一律还原成本仓库版本
-          ICONS="public/logo.png public/favicon.ico public/icons/icon-192x192.png public/icons/icon-256x256.png public/icons/icon-384x384.png public/icons/icon-512x512.png"
+          # 合并后一律保留本仓库版本的文件：站点图标 + 自己的登录页改造 + 登录接口
+          PROTECT="public/logo.png public/favicon.ico public/icons/icon-192x192.png public/icons/icon-256x256.png public/icons/icon-384x384.png public/icons/icon-512x512.png src/app/login/page.tsx src/app/api/login/route.ts"
+
+          keep_ours() {
+            case "$1" in
+              public/logo.png|public/favicon.ico|public/icons/icon-*.png|src/app/login/page.tsx|src/app/api/login/route.ts) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
 
           BASE=$(git rev-parse HEAD)
 
-          # 备份自有图标
-          mkdir -p /tmp/my-icons
-          for f in $ICONS; do
+          # 备份自有文件
+          mkdir -p /tmp/my-files
+          for f in $PROTECT; do
             if [ -f "$f" ]; then
-              mkdir -p "/tmp/my-icons/$(dirname "$f")"
-              cp "$f" "/tmp/my-icons/$f"
+              mkdir -p "/tmp/my-files/$(dirname "$f")"
+              cp "$f" "/tmp/my-files/$f"
             fi
           done
 
-          git remote add upstream https://github.com/mtvpls/MoonTVPlus.git
-          git fetch --no-tags upstream main
+          git remote add upstream https://github.com/mtvpls/MoonTVPlus.git 2>/dev/null \
+            || git remote set-url upstream https://github.com/mtvpls/MoonTVPlus.git
+
+          if ! git fetch --no-tags upstream main; then
+            echo "- ❌ 拉取上游失败（git fetch upstream main）" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::拉取上游仓库失败"
+            exit 1
+          fi
 
           if git merge-base --is-ancestor upstream/main HEAD; then
             echo "上游没有新提交，无需合并"
             echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "- 上游没有新提交，本仓库保持不变" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          echo "开始合并上游提交："
+          echo "上游待合并提交数：$(git rev-list --count HEAD..upstream/main)"
           git log --oneline HEAD..upstream/main | head -n 20
 
-          git merge --no-ff --no-edit upstream/main || true
+          git merge --no-ff --no-edit upstream/main > /tmp/merge.log 2>&1 || true
+          tail -n 20 /tmp/merge.log
 
-          # 冲突处理：图标类文件用自己的版本，其余文件一律采用上游版本
           for f in $(git diff --name-only --diff-filter=U); do
-            case "$f" in
-              public/logo.png|public/favicon.ico|public/icons/icon-*.png)
-                git checkout --ours -- "$f" 2>/dev/null || true ;;
-              *)
-                git checkout --theirs -- "$f" 2>/dev/null || git rm -q -f -- "$f" 2>/dev/null || true ;;
-            esac
+            if keep_ours "$f"; then
+              git checkout --ours -- "$f" 2>/dev/null || true
+              echo "冲突·保留本仓库版本：$f"
+            else
+              git checkout --theirs -- "$f" 2>/dev/null || git rm -q -f -- "$f" 2>/dev/null || true
+              echo "冲突·采用上游版本：$f"
+            fi
           done
 
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
             git add -A
-            git commit --no-verify -m "merge: 同步上游 mtvpls/MoonTVPlus 最新代码"
+            if ! git commit --no-verify -m "merge: 同步上游 mtvpls/MoonTVPlus 最新代码"; then
+              echo "::error::合并提交失败"
+              exit 1
+            fi
           fi
 
-          # 合并完成后强制还原自有图标
-          ICON_CHANGED=false
-          for f in $ICONS; do
-            if [ -f "/tmp/my-icons/$f" ] && ! cmp -s "/tmp/my-icons/$f" "$f"; then
-              cp "/tmp/my-icons/$f" "$f"
-              ICON_CHANGED=true
+          # 合并完成后强制还原自有文件（图标 / 登录页 / 登录接口）
+          RESTORED=false
+          for f in $PROTECT; do
+            if [ -f "/tmp/my-files/$f" ] && ! cmp -s "/tmp/my-files/$f" "$f"; then
+              mkdir -p "$(dirname "$f")"
+              cp "/tmp/my-files/$f" "$f"
+              RESTORED=true
             fi
           done
-          if [ "$ICON_CHANGED" = "true" ]; then
+          if [ "$RESTORED" = "true" ]; then
             git add -A
-            git commit --no-verify -m "chore: 保留自有站点图标（防止被上游覆盖）"
-            echo "已还原自有图标"
+            git commit --no-verify -m "chore: 保留自有图标与登录页改造（防止被上游覆盖）"
+            echo "已还原自有文件（图标 / 登录页 / 登录接口）"
           fi
 
           if [ "$(git rev-parse HEAD)" = "$BASE" ]; then
             echo "合并后没有内容变化"
             echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "- 合并后没有内容变化" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          git push origin main
+          if ! git push origin main > /tmp/push.log 2>&1; then
+            {
+              echo "- ❌ 推送失败（git push origin main），原始报错："
+              echo '```'
+              cat /tmp/push.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::git push 失败，原始报错已写入本次运行摘要"
+            exit 1
+          fi
+
           echo "changed=true" >> "$GITHUB_OUTPUT"
-          echo "已推送同步结果：$(git log -1 --format='%h %s')"
+          echo "已推送：$(git log -1 --format='%h %s')"
+          echo "- ✅ 已同步并推送：$(git log -1 --format='%h %s')" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 受保护未覆盖：logo.png / favicon.ico / icon-*.png / src/app/login/page.tsx / src/app/api/login/route.ts" >> "$GITHUB_STEP_SUMMARY"
 
       - name: 触发 EdgeOne 重新部署
         if: steps.merge.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.auto_deploy)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -sS -f -X POST \
+          if curl -sS -f -X POST \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/edgeone-deploy.yml/dispatches" \
-            -d '{"ref":"main","inputs":{"project_name":"moontvplus","area":"overseas","sync_environment":"false"}}'
-          echo "已触发 EdgeOne 部署"
-
-      - name: 结果汇总
-        run: |
-          echo "### 同步结果" >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ steps.merge.outputs.changed }}" = "true" ]; then
-            echo "- 已同步上游更新并推送：$(git log -1 --format='%h %s')" >> "$GITHUB_STEP_SUMMARY"
+            -d '{"ref":"main","inputs":{"project_name":"moontvplus","area":"overseas","sync_environment":"false"}}'; then
+            echo "已触发 EdgeOne 部署"
+            echo "- 已触发 EdgeOne 重新部署" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "- 上游无新更新，本仓库保持不变" >> "$GITHUB_STEP_SUMMARY"
+            echo "- ⚠️ 触发 EdgeOne 部署失败（同步已完成，可手动部署）" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::触发 EdgeOne 部署失败，但不影响同步结果"
           fi
-          echo "- 自有图标（logo.png / favicon.ico / icon-*.png）已受保护，不会被上游覆盖" >> "$GITHUB_STEP_SUMMARY"
